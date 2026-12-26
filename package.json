@@ -1,0 +1,15 @@
+{
+  "name": "dev-saidul-mm-helper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vercel dev"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.0.0"
+  },
+  "devDependencies": {
+    "vercel": "^48.0.0"
+  }
+}

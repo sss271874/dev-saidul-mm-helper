@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0b0f" />
+  <title>Dev Saidul Mm Helper</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script defer src="config.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script defer src="script.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="logo">Dev Saidul Mm Helper</div>
+    <div class="header-controls">
+      <button id="languageToggle" class="control-btn" type="button">English</button>
+      <button id="themeToggle" class="control-btn" type="button">☀️ Light Mode</button>
+    </div>
+  </header>
+
+  <section class="auth-panel" aria-label="Cloud account">
+    <div class="auth-copy"><strong>☁️ Cloud Account</strong><span id="authStatus">Sign in to sync files across devices.</span></div>
+    <form id="authForm" class="auth-form">
+      <input id="authEmail" type="email" placeholder="Email" autocomplete="username" required />
+      <input id="authPassword" type="password" placeholder="Password" autocomplete="current-password" minlength="6" required />
+      <button class="control-btn" type="submit">Login</button>
+      <button class="control-btn" id="signUpButton" type="button">Create account</button>
+      <button class="control-btn" id="signOutButton" type="button" hidden>Logout</button>
+    </form>
+  </section>
+
+  <main class="main-container">
+    <section class="storage-section">
+      <div class="section-heading">
+        <div class="section-number">01</div>
+        <div><h1 data-en="Picture Storage" data-bn="ছবি সংরক্ষণ">ছবি সংরক্ষণ</h1><p data-en="Upload and manage your pictures." data-bn="আপনার ছবি Upload এবং সংরক্ষণ করুন।">আপনার ছবি Upload এবং সংরক্ষণ করুন।</p></div>
+      </div>
+      <label class="upload-box" id="imageDropZone" for="imageInput">
+        <div class="upload-icon">🖼️</div><h3 data-en="Choose Pictures" data-bn="ছবি নির্বাচন করুন">ছবি নির্বাচন করুন</h3>
+        <span data-en="Click here or drag and drop pictures" data-bn="এখানে Click করুন অথবা ছবি Drag & Drop করুন">এখানে Click করুন অথবা ছবি Drag & Drop করুন</span>
+        <span class="file-types">JPG, PNG, WEBP</span>
+        <input id="imageInput" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden />
+      </label>
+      <div class="upload-info"><span id="imageCount">0 টি ছবি সংরক্ষিত</span><button id="clearPhotos" class="clear-btn" type="button">Clear All</button></div>
+      <div id="photoStatus" class="status-message" role="status"></div>
+      <div id="imagePreview" class="image-grid"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <section class="storage-section">
+      <div class="section-heading">
+        <div class="section-number">02</div>
+        <div><h1 data-en="Document Storage" data-bn="ডকুমেন্ট সংরক্ষণ">ডকুমেন্ট সংরক্ষণ</h1><p data-en="Upload and manage your documents." data-bn="আপনার ডকুমেন্ট Upload এবং সংরক্ষণ করুন।">আপনার ডকুমেন্ট Upload এবং সংরক্ষণ করুন।</p></div>
+      </div>
+      <label class="upload-box" id="documentDropZone" for="documentInput">
+        <div class="upload-icon">📁</div><h3 data-en="Choose Documents" data-bn="ডকুমেন্ট নির্বাচন করুন">ডকুমেন্ট নির্বাচন করুন</h3>
+        <span data-en="Click here or drag and drop documents" data-bn="এখানে Click করুন অথবা Document Drag & Drop করুন">এখানে Click করুন অথবা Document Drag & Drop করুন</span>
+        <span class="file-types">PDF, DOC, DOCX, TXT, XLS, XLSX, PPT, PPTX</span>
+        <input id="documentInput" type="file" accept=".pdf,.doc,.docx,.txt,.xls,.xlsx,.ppt,.pptx" multiple hidden />
+      </label>
+      <div class="upload-info"><span id="documentCount">0 টি ডকুমেন্ট সংরক্ষিত</span><button id="clearDocuments" class="clear-btn" type="button">Clear All</button></div>
+      <div id="documentStatus" class="status-message" role="status"></div>
+      <div id="documentList" class="document-list"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <section class="storage-section">
+      <div class="section-heading">
+        <div class="section-number">03</div>
+        <div><h1 data-en="AI Prompt or Direction" data-bn="AI Prompt অথবা নির্দেশনা">AI Prompt অথবা নির্দেশনা</h1><p data-en="Add extra instructions for OpenRouter AI." data-bn="OpenRouter AI-কে অতিরিক্ত নির্দেশনা দিন।">OpenRouter AI-কে অতিরিক্ত নির্দেশনা দিন।</p></div>
+      </div>
+      <div class="prompt-card">
+        <div class="prompt-header"><span>AI Prompt / Direction</span><span id="saveStatus" class="save-status">● Saved</span></div>
+        <textarea id="promptInput" class="prompt-input" placeholder="Write your instructions here..." data-placeholder-en="Write your instructions here..." data-placeholder-bn="এখানে আপনার নির্দেশনা লিখুন..."></textarea>
+        <div class="prompt-footer"><span id="characterCount">0 অক্ষর</span><button id="clearPrompt" class="clear-btn" type="button">Clear Prompt</button></div>
+      </div>
+      <div id="promptStatus" class="status-message" role="status"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <section class="storage-section" id="outputSection">
+      <div class="section-heading">
+        <div class="section-number">04</div>
+        <div><h1>Output Information</h1><p>Picture, Document এবং Prompt থেকে OpenRouter AI তথ্য তৈরি করবে।</p></div>
+      </div>
+      <div class="ai-action-row">
+        <button id="generateOutput" class="generate-btn" type="button">✨ Generate with OpenRouter AI</button>
+        <span id="aiStatus" class="ai-status" role="status">Ready</span>
+      </div>
+      <div id="outputFields" class="output-fields" aria-live="polite"></div>
+      <div class="copy-all-row"><button id="copyAllOutput" class="copy-all-btn" type="button" disabled>Copy All (1–9)</button><span id="copyStatus" class="ai-status"></span></div>
+    </section>
+  </main>
+</body>
+</html>

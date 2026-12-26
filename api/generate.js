@@ -1,217 +1,132 @@
-export const config = {
-  maxDuration: 60
-};
-
-const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_MODEL = "google/gemini-2.5-flash";
-
 const outputSchema = {
   type: "object",
   properties: {
-    area: {
-      type: "string",
-      description: "Neighborhood, locality, or area name where the business is located. Empty string if not found."
-    },
-    listingName: {
-      type: "string",
-      description: "Official business or listing name as shown in the files/text. Empty string if not found."
-    },
-    businessSince: {
-      type: "string",
-      description: "Year or date the business started (e.g., 2018 or Since 2015). Empty string if not found."
-    },
-    address: {
-      type: "string",
-      description: "Full street address including shop/floor/road/city if available. Empty string if not found."
-    },
-    categories: {
-      type: "array",
-      description: "3 to 5 concise, recommended business categories supported by the supplied evidence.",
-      items: { type: "string" }
-    },
-    phoneNumber: {
-      type: "string",
-      description: "Phone/mobile number(s) explicitly found in the files/text. Empty string if not found."
-    },
-    services: {
-      type: "array",
-      description: "Up to 7 concise, specific services offered by the business.",
-      items: { type: "string" }
-    },
-    facilities: {
-      type: "array",
-      description: "Up to 7 concise facilities or amenities explicitly mentioned or clearly visible (e.g., AC, Wi-Fi, Parking, Home Delivery).",
-      items: { type: "string" }
-    },
-    paymentMethods: {
-      type: "string",
-      description: "Accepted payment methods (e.g., Cash, bKash, Nagad, Card) explicitly supported. Empty string if not found."
-    },
-    openingHours: {
-      type: "string",
-      description: "Opening and closing days/times explicitly supported. Empty string if not found."
-    }
+    area: { type: "string" },
+    listingName: { type: "string" },
+    businessSince: { type: "string" },
+    address: { type: "string" },
+    categories: { type: "array", items: { type: "string" } },
+    phoneNumber: { type: "string" },
+    services: { type: "array", items: { type: "string" } },
+    facilities: { type: "array", items: { type: "string" } },
+    paymentMethods: { type: "string" },
+    openingHours: { type: "string" }
   },
-  required: [
-    "area",
-    "listingName",
-    "businessSince",
-    "address",
-    "categories",
-    "phoneNumber",
-    "services",
-    "facilities",
-    "paymentMethods",
-    "openingHours"
-  ],
-  additionalProperties: false
+  additionalProperties: false,
+  required: ["area", "listingName", "businessSince", "address", "categories", "phoneNumber", "services", "facilities", "paymentMethods", "openingHours"]
 };
 
-const SYSTEM_INSTRUCTION = [
-  "You are a careful business listing information extraction assistant.",
-  "Analyze ALL supplied pictures, documents, extracted document text, and user instructions together.",
-  "Extract ONLY facts supported by the supplied inputs. Never invent a phone number, address, year, service, facility, payment method, or opening hours.",
-  "If a value is not visible or stated anywhere, return an empty string (or empty array for list fields).",
-  "For categories, provide 3 to 5 concise recommended categories that accurately match the business evidence.",
-  "For services and facilities, provide up to 7 concise, non-duplicate items each.",
-  "Understand English, Bangla, and Banglish instructions cleanly.",
-  "Return strictly valid JSON matching the required schema."
-].join(" ");
+// Auto switch: উপর থেকে নিচে একটার পর একটা free model try করবে।
+// OPENROUTER_MODELS না দিলে (বা "auto" দিলে) list নিজে থেকেই তৈরি হবে।
+const DEFAULT_MODELS = [
+  "nvidia/nemotron-3.5-super-vl:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "openrouter/free" // শেষ backup: OpenRouter নিজে একটা free model বেছে নেয়
+];
 
-const MAX_PARTS = 200;
-const PROCESS_CONCURRENCY = 4;
+const PER_MODEL_TIMEOUT = 25000;
+const TOTAL_TIMEOUT = 55000;
+export const maxDuration = 60;
 
-function cleanString(value) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function cleanArray(value, limit) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const item of value) {
-    const text = cleanString(item);
-    if (!text) continue;
-    const key = text.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(text);
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-
-async function runWithConcurrency(items, limit, worker) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-
-  async function runWorker() {
-    while (nextIndex < items.length) {
-      const current = nextIndex++;
-      results[current] = await worker(items[current], current);
-    }
-  }
-
-  const workers = Array.from(
-    { length: Math.min(limit, items.length) },
-    () => runWorker()
-  );
-  await Promise.all(workers);
-  return results;
-}
-
-function extractMessageText(messageContent) {
-  if (typeof messageContent === "string") {
-    return messageContent;
-  }
-  if (Array.isArray(messageContent)) {
-    return messageContent
-      .map((item) => (typeof item?.text === "string" ? item.text : ""))
-      .join("\n");
-  }
-  return "";
-}
-
-function parseJsonResponse(rawText) {
-  const trimmed = String(rawText || "").trim();
-  const unfenced = trimmed
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim();
-  return JSON.parse(unfenced);
-}
-
-// Convert a temporary Vercel Blob reference into an OpenRouter content part.
-// - text/plain blobs are downloaded and sent as inline text parts.
-// - images are passed directly via their public Vercel Blob HTTPS URL.
-// - PDFs are downloaded and sent as base64 data URLs via OpenRouter's `file` part.
-async function processCloudFile(fileUrl, mimeType, fileName) {
+function checkBlobUrl(fileUrl) {
   const url = new URL(fileUrl);
   if (url.protocol !== "https:" || !url.hostname.endsWith(".public.blob.vercel-storage.com")) {
     throw new Error("Invalid cloud file URL.");
   }
-
-  const normalizedMime = (mimeType || "application/octet-stream")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-
-  if (normalizedMime.startsWith("image/")) {
-    return {
-      type: "image_url",
-      image_url: {
-        url: url.toString()
-      }
-    };
-  }
-
-  const source = await fetch(url);
-  if (!source.ok) {
-    throw new Error(`Cloud file download failed (${source.status}).`);
-  }
-
-  const resolvedMime = (normalizedMime || source.headers.get("content-type") || "application/octet-stream")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-
-  if (resolvedMime === "text/plain") {
-    const text = await source.text();
-    if (!text.trim()) return null;
-    const label = fileName ? `\nDOCUMENT: ${fileName}\n` : "\nDOCUMENT TEXT:\n";
-    return { type: "text", text: label + text };
-  }
-
-  const bytes = Buffer.from(await source.arrayBuffer());
-  if (!bytes.length) {
-    throw new Error("Uploaded file is empty.");
-  }
-
-  const base64Data = bytes.toString("base64");
-  const dataUrl = `data:${resolvedMime};base64,${base64Data}`;
-
-  return {
-    type: "file",
-    file: {
-      filename: fileName || "document.pdf",
-      file_data: dataUrl
-    }
-  };
+  return url.href;
 }
 
-function getSiteOrigin(req) {
-  if (process.env.OPENROUTER_SITE_URL) {
-    return process.env.OPENROUTER_SITE_URL;
+function toContent(part) {
+  if (part?.text && typeof part.text === "string") {
+    return { type: "text", text: part.text };
   }
-  const origin = req.headers?.origin;
-  if (typeof origin === "string" && origin.startsWith("http")) {
-    return origin;
+  let source, mimeType;
+  if (part?.cloudFile?.url && part?.cloudFile?.mimeType) {
+    source = checkBlobUrl(part.cloudFile.url);
+    mimeType = part.cloudFile.mimeType;
+  } else if (part?.inlineData?.data && part?.inlineData?.mimeType) {
+    mimeType = part.inlineData.mimeType;
+    source = `data:${mimeType};base64,${part.inlineData.data}`;
+  } else {
+    throw new Error("Unsupported input part.");
   }
-  const host = req.headers?.host;
-  if (typeof host === "string" && host) {
-    return `https://${host}`;
+  if (mimeType === "application/pdf") {
+    return { type: "file", file: { filename: "upload.pdf", file_data: source } };
   }
-  return "";
+  if (["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
+    return { type: "image_url", image_url: { url: source } };
+  }
+  throw new Error(`Unsupported file type: ${mimeType}`);
+}
+
+function parseJson(text) {
+  const start = text?.indexOf("{") ?? -1;
+  const end = text?.lastIndexOf("}") ?? -1;
+  if (start < 0 || end < start) throw new Error("JSON পাওয়া যায়নি");
+  const data = JSON.parse(text.slice(start, end + 1));
+  const missing = outputSchema.required.filter((key) => !(key in data));
+  if (missing.length) throw new Error(`Missing fields: ${missing.join(", ")}`);
+  return data;
+}
+
+async function askModel(model, content, hasPdf, timeout) {
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    signal: AbortSignal.timeout(timeout),
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      messages: [
+        {
+          role: "system",
+          content: `Reply with ONLY one JSON object, no markdown. It must match this JSON schema: ${JSON.stringify(outputSchema)}`
+        },
+        { role: "user", content }
+      ],
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "listing", strict: true, schema: outputSchema }
+      },
+      ...(hasPdf && { plugins: [{ id: "file-parser", pdf: { engine: "cloudflare-ai" } }] })
+    })
+  });
+
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.error) {
+    const error = new Error(result.error?.message || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return parseJson(result.choices?.[0]?.message?.content);
+}
+
+// OpenRouter থেকে এখনকার free model-এর list আনে (ছবি পড়তে ও JSON দিতে পারে এমন)।
+// list আনা না গেলে উপরের DEFAULT_MODELS ব্যবহার হবে।
+async function getAutoModels() {
+  try {
+    const response = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return DEFAULT_MODELS;
+    const { data } = await response.json();
+    const found = data
+      .filter((m) =>
+        m.id.endsWith(":free") &&
+        m.architecture?.input_modalities?.includes("image") &&
+        m.architecture?.output_modalities?.includes("text") &&
+        m.supported_parameters?.some((p) => p === "response_format" || p === "structured_outputs"))
+      .map((m) => m.id);
+    if (!found.length) return DEFAULT_MODELS;
+    // পরিচিত ভালো model আগে, তারপর নতুনগুলো
+    const preferred = DEFAULT_MODELS.filter((id) => found.includes(id));
+    const others = found.filter((id) => !preferred.includes(id));
+    return [...preferred, ...others].slice(0, 4).concat("openrouter/free");
+  } catch {
+    return DEFAULT_MODELS;
+  }
 }
 
 export default async function handler(req, res) {
@@ -219,138 +134,42 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ error: "Method not allowed" });
   }
-
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    return res.status(500).json({
-      error: "Vercel Environment Variables-এ OPENROUTER_API_KEY সেট করা হয়নি।"
-    });
+  if (!process.env.OPENROUTER_API_KEY) {
+    return res.status(500).json({ error: "Vercel Environment Variables-এ OPENROUTER_API_KEY সেট করা হয়নি।" });
   }
 
+  let content;
   try {
-    const { parts: incoming } = req.body || {};
-    if (!Array.isArray(incoming) || incoming.length === 0) {
-      return res.status(400).json({
-        error: "Invalid input. অন্তত একটি Picture, Document অথবা Prompt দিন।"
-      });
+    const { parts } = req.body || {};
+    if (!Array.isArray(parts) || parts.length === 0 || parts.length > 35) {
+      return res.status(400).json({ error: "Invalid input. Picture/Document/Prompt দিন।" });
     }
-    if (incoming.length > MAX_PARTS) {
-      return res.status(400).json({
-        error: `একসাথে সর্বোচ্চ ${MAX_PARTS} টি item পাঠানো যাবে।`
-      });
-    }
-
-    const resolved = await runWithConcurrency(incoming, PROCESS_CONCURRENCY, async (part) => {
-      if (part?.text && typeof part.text === "string") {
-        return part.text.trim() ? { type: "text", text: part.text } : null;
-      }
-      if (part?.cloudFile?.url && part?.cloudFile?.mimeType) {
-        return await processCloudFile(
-          part.cloudFile.url,
-          part.cloudFile.mimeType,
-          part.cloudFile.name
-        );
-      }
-      if (part?.inlineData?.data && part?.inlineData?.mimeType) {
-        const mime = part.inlineData.mimeType.split(";")[0].trim().toLowerCase();
-        const dataUrl = `data:${mime};base64,${part.inlineData.data}`;
-        if (mime.startsWith("image/")) {
-          return {
-            type: "image_url",
-            image_url: { url: dataUrl }
-          };
-        }
-        return {
-          type: "file",
-          file: {
-            filename: part.inlineData.name || "document.pdf",
-            file_data: dataUrl
-          }
-        };
-      }
-      throw new Error("Unsupported AI input part.");
-    });
-
-    const contentParts = resolved.filter(Boolean);
-    if (!contentParts.length) {
-      return res.status(400).json({
-        error: "ফাইল বা Prompt থেকে কোনো valid তথ্য পাওয়া যায়নি।"
-      });
-    }
-
-    const model = process.env.OPENROUTER_MODEL || DEFAULT_MODEL;
-    const headers = {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      "X-Title": process.env.OPENROUTER_APP_NAME || "Dev Saidul Mm Helper"
-    };
-
-    const siteOrigin = getSiteOrigin(req);
-    if (siteOrigin) {
-      headers["HTTP-Referer"] = siteOrigin;
-    }
-
-    const openRouterResponse = await fetch(OPENROUTER_API_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        messages: [
-          { role: "system", content: SYSTEM_INSTRUCTION },
-          { role: "user", content: contentParts }
-        ],
-        response_format: {
-          type: "json_schema",
-          json_schema: {
-            name: "business_listing_extraction",
-            strict: true,
-            schema: outputSchema
-          }
-        }
-      })
-    });
-
-    const responseText = await openRouterResponse.text();
-    let payload = null;
-    try {
-      payload = responseText ? JSON.parse(responseText) : {};
-    } catch {
-      throw new Error(`OpenRouter returned invalid response (${openRouterResponse.status}).`);
-    }
-
-    if (!openRouterResponse.ok) {
-      const message =
-        payload?.error?.message ||
-        payload?.error ||
-        `OpenRouter request failed (${openRouterResponse.status}).`;
-      throw new Error(typeof message === "string" ? message : JSON.stringify(message));
-    }
-
-    const text = extractMessageText(payload?.choices?.[0]?.message?.content);
-    if (!text.trim()) {
-      throw new Error("OpenRouter returned an empty response.");
-    }
-
-    const parsed = parseJsonResponse(text);
-    const data = {
-      area: cleanString(parsed.area),
-      listingName: cleanString(parsed.listingName),
-      businessSince: cleanString(parsed.businessSince),
-      address: cleanString(parsed.address),
-      categories: cleanArray(parsed.categories, 5),
-      phoneNumber: cleanString(parsed.phoneNumber),
-      services: cleanArray(parsed.services, 7),
-      facilities: cleanArray(parsed.facilities, 7),
-      paymentMethods: cleanString(parsed.paymentMethods),
-      openingHours: cleanString(parsed.openingHours)
-    };
-
-    return res.status(200).json({ data });
+    content = parts.map(toContent);
   } catch (error) {
-    console.error("OpenRouter API error:", error);
-    return res.status(500).json({
-      error: error.message || "OpenRouter থেকে তথ্য আনা যায়নি। API key, model এবং ফাইলের format পরীক্ষা করুন।"
-    });
+    return res.status(400).json({ error: error.message });
   }
+
+  const hasPdf = content.some((item) => item.type === "file");
+  const custom = (process.env.OPENROUTER_MODELS || "").split(",").map((m) => m.trim()).filter((m) => m && m !== "auto");
+  const models = custom.length ? custom : await getAutoModels();
+  const deadline = Date.now() + TOTAL_TIMEOUT;
+  const failures = [];
+
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3000) break;
+    try {
+      const data = await askModel(model, content, hasPdf, Math.min(PER_MODEL_TIMEOUT, remaining));
+      for (const [key, max] of [["categories", 5], ["services", 7], ["facilities", 7]]) {
+        data[key] = Array.isArray(data[key]) ? data[key].slice(0, max) : [];
+      }
+      return res.status(200).json({ data, model });
+    } catch (error) {
+      console.warn(`${model} failed:`, error.message);
+      failures.push(`${model}: ${error.message}`);
+      if (error.status === 401) break; // key ভুল হলে অন্য model try করে লাভ নেই
+    }
+  }
+
+  return res.status(502).json({ error: `সব free model fail করেছে। ${failures.join(" | ")}` });
 }
